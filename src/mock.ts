@@ -14,6 +14,46 @@ function resolveAllOf(schema: SchemaLike): SchemaLike {
   return schema;
 }
 
+// A selected alternative must also satisfy constraints next to oneOf/anyOf.
+// Merge only schema positions recursively. In particular, enum members are data.
+function combineAlternative(base: SchemaLike, option: SchemaLike): SchemaLike {
+  const result = { ...base, ...option };
+  for (const key of ['minimum', 'minLength', 'minItems'] as const) {
+    if (base[key] !== undefined && option[key] !== undefined) {
+      result[key] = Math.max(base[key], option[key]);
+    }
+  }
+  for (const key of ['maximum', 'maxLength', 'maxItems'] as const) {
+    if (base[key] !== undefined && option[key] !== undefined) {
+      result[key] = Math.min(base[key], option[key]);
+    }
+  }
+
+  // Exclusive flags apply to the winning bound, or to either side of a tie.
+  result.exclusiveMinimum =
+    (result.minimum === base.minimum && base.exclusiveMinimum) ||
+    (result.minimum === option.minimum && option.exclusiveMinimum);
+  result.exclusiveMaximum =
+    (result.maximum === base.maximum && base.exclusiveMaximum) ||
+    (result.maximum === option.maximum && option.exclusiveMaximum);
+
+  if (base.enum && option.enum) {
+    result.enum = _.intersectionWith(base.enum, option.enum, _.isEqual);
+  }
+  if (base.properties && option.properties) {
+    result.properties = _.mapValues({ ...base.properties, ...option.properties }, (value, key) => {
+      if (_.has(base.properties, [key]) && _.has(option.properties, [key])) {
+        return combineAlternative(base.properties[key] as SchemaLike, option.properties[key] as SchemaLike);
+      }
+      return value;
+    });
+  }
+  if ('items' in base && 'items' in option && 'items' in result) {
+    result.items = combineAlternative(base.items as SchemaLike, option.items as SchemaLike);
+  }
+  return result;
+}
+
 export function mock(schema: SchemaLike): any {
   // allOf, merge all subschemas
   schema = resolveAllOf(schema);
@@ -33,8 +73,12 @@ export function mock(schema: SchemaLike): any {
     const options = schema[keyword];
     if (options && options[0]) {
       const siblings = _.omit(schema, keyword, 'allOf');
-      return mock(_.merge({}, siblings, options[0]) as SchemaLike);
+      return mock(combineAlternative(siblings as SchemaLike, options[0] as SchemaLike));
     }
+  }
+
+  if (_.isArray(schema.enum)) {
+    return schema.enum[0];
   }
 
   // get type, use first if array
@@ -71,10 +115,6 @@ export function mock(schema: SchemaLike): any {
     }
     // limit to max items if applicable
     return array.maxItems ? _.take(examples, array.maxItems) : examples;
-  }
-
-  if (_.isArray(schema.enum)) {
-    return schema.enum[0];
   }
 
   if (type === 'string') {

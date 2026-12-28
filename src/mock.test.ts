@@ -370,6 +370,39 @@ describe('mock', () => {
     });
   });
 
+  for (const keyword of ['oneOf', 'anyOf'] as const) {
+    describe(keyword + ' with overlapping constraints', () => {
+      test('keeps the stricter bound and its exclusivity', () => {
+        expect(mock({ type: 'integer', minimum: 5, [keyword]: [{ minimum: 1 }] })).toBe(5);
+        expect(mock({ type: 'integer', maximum: -5, [keyword]: [{ maximum: -1 }] })).toBe(-5);
+        expect(mock({ type: 'integer', minimum: 1, exclusiveMinimum: true, [keyword]: [{ minimum: 5 }] })).toBe(5);
+        expect(mock({ type: 'integer', maximum: 0, [keyword]: [{ maximum: 0, exclusiveMaximum: true }] })).toBe(-1);
+      });
+
+      test('intersects whole enum values without merging their fields', () => {
+        const values = [{ id: 2, extra: true }, { id: 1 }];
+        const schema = { enum: values, [keyword]: [{ enum: [{ id: 1 }] }] };
+        expect(mock(schema)).toStrictEqual({ id: 1 });
+        expect(mock({ ...schema, type: 'object' })).toStrictEqual({ id: 1 });
+        expect(values).toStrictEqual([{ id: 2, extra: true }, { id: 1 }]);
+      });
+
+      test('preserves constraints inside properties and array items', () => {
+        const schema: SchemaLike = {
+          type: 'object',
+          properties: {
+            size: { type: 'integer', minimum: 5 },
+            tags: { type: 'array', items: { enum: ['red', 'blue'] } },
+          },
+          [keyword]: [
+            { properties: { size: { minimum: 1 }, tags: { items: { enum: ['green', 'blue'] } } } },
+          ],
+        };
+        expect(mock(schema)).toStrictEqual({ size: 5, tags: ['blue'] });
+      });
+    });
+  }
+
   describe('anyOf', () => {
     test('uses the sibling type with the first format', () => {
       const schema: SchemaLike = { type: 'string', anyOf: [{ format: 'email' }, { format: 'uri' }] };
