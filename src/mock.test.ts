@@ -1,6 +1,12 @@
 import { mock, SchemaLike } from './index';
 
 describe('mock', () => {
+  test('uses the first type in a JSON Schema type array', () => {
+    // OpenAPI 3.0 only types the single-value form.
+    const schema = { type: ['string', 'null'] } as unknown as SchemaLike;
+    expect(mock(schema)).toStrictEqual('string');
+  });
+
   describe('null', () => {
     test('null primitive', () => {
       const schema = {
@@ -62,6 +68,12 @@ describe('mock', () => {
   });
 
   describe('integer', () => {
+    test('respects exclusive bounds at zero', () => {
+      expect(mock({ type: 'integer', minimum: 0, exclusiveMinimum: true })).toStrictEqual(1);
+      expect(mock({ type: 'integer', maximum: 0, exclusiveMaximum: true })).toStrictEqual(-1);
+      expect(mock({ type: 'integer', minimum: 0, exclusiveMinimum: false })).toStrictEqual(0);
+    });
+
     test('integer primitive', () => {
       const schema: SchemaLike = {
         type: 'integer',
@@ -224,6 +236,15 @@ describe('mock', () => {
   });
 
   describe('array', () => {
+    test('keeps sibling constraints for oneOf and every anyOf item', () => {
+      const options = [{ format: 'email' }, { format: 'uri' }];
+      expect(mock({ type: 'array', items: { type: 'string', oneOf: options } })).toStrictEqual(['user@example.com']);
+      expect(mock({ type: 'array', items: { type: 'string', anyOf: options } })).toStrictEqual([
+        'user@example.com',
+        'https://example.com/path',
+      ]);
+    });
+
     test('array with items', () => {
       const schema: SchemaLike = {
         type: 'array',
@@ -350,6 +371,21 @@ describe('mock', () => {
   });
 
   describe('anyOf', () => {
+    test('uses the sibling type with the first format', () => {
+      const schema: SchemaLike = { type: 'string', anyOf: [{ format: 'email' }, { format: 'uri' }] };
+      expect(mock(schema)).toStrictEqual('user@example.com');
+    });
+
+    test('merges object properties without changing the input schema', () => {
+      const schema: SchemaLike = {
+        type: 'object',
+        properties: { id: { type: 'integer' } },
+        anyOf: [{ properties: { name: { type: 'string' } } }],
+      };
+      expect(mock(schema)).toStrictEqual({ id: 0, name: 'string' });
+      expect(schema.properties).toStrictEqual({ id: { type: 'integer' } });
+    });
+
     test('anyOf with options', () => {
       const schema: SchemaLike = {
         type: 'object',
@@ -379,6 +415,16 @@ describe('mock', () => {
   });
 
   describe('oneOf', () => {
+    test('uses the sibling type with the first format', () => {
+      const schema: SchemaLike = { type: 'string', oneOf: [{ format: 'email' }, { format: 'uri' }] };
+      expect(mock(schema)).toStrictEqual('user@example.com');
+    });
+
+    test('resolves a oneOf inherited from allOf only once', () => {
+      const schema: SchemaLike = { type: 'string', allOf: [{ oneOf: [{ maxLength: 3 }] }] };
+      expect(mock(schema)).toStrictEqual('str');
+    });
+
     test('oneOf with options', () => {
       const schema: SchemaLike = {
         type: 'object',

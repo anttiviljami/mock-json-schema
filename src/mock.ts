@@ -28,18 +28,17 @@ export function mock(schema: SchemaLike): any {
     return schema.default;
   }
 
-  // oneOf, use first
-  if (schema.oneOf && schema.oneOf[0]) {
-    return mock(schema.oneOf[0] as SchemaLike);
-  }
-
-  // anyOf, use first
-  if (schema.anyOf && schema.anyOf[0]) {
-    return mock(schema.anyOf[0] as SchemaLike);
+  // Keep sibling constraints without reapplying the selected branch or the resolved allOf.
+  for (const keyword of ['oneOf', 'anyOf'] as const) {
+    const options = schema[keyword];
+    if (options && options[0]) {
+      const siblings = _.omit(schema, keyword, 'allOf');
+      return mock(_.merge({}, siblings, options[0]) as SchemaLike);
+    }
   }
 
   // get type, use first if array
-  const type = _.isArray(schema) ? _.first(schema.type) : schema.type;
+  const type: string = _.isArray(schema.type) ? schema.type[0] : schema.type;
 
   if (type === 'object') {
     const obj = schema as OpenAPIV3.NonArraySchemaObject;
@@ -57,11 +56,11 @@ export function mock(schema: SchemaLike): any {
       return [];
     }
     const examples = [];
-    let example = ((items.oneOf && items.oneOf[0]) || items) as SchemaLike;
+    let example = items;
     if (items.anyOf) {
-      // include one of each example for anyOf and allOf
+      // Keep item constraints while generating one example for each anyOf option.
       for (const option of items.anyOf) {
-        example = option as SchemaLike;
+        example = { ...items, anyOf: [option] };
         examples.push(mock(example));
       }
     }
@@ -116,8 +115,8 @@ export function mock(schema: SchemaLike): any {
   }
 
   if (type === 'integer') {
-    const schemaMin = schema.minimum && schema.exclusiveMinimum ? schema.minimum + 1 : schema.minimum;
-    const schemaMax = schema.maximum && schema.exclusiveMaximum ? schema.maximum - 1 : schema.maximum;
+    const schemaMin = !_.isNil(schema.minimum) && schema.exclusiveMinimum ? schema.minimum + 1 : schema.minimum;
+    const schemaMax = !_.isNil(schema.maximum) && schema.exclusiveMaximum ? schema.maximum - 1 : schema.maximum;
     let min = !_.isNil(schemaMin) ? schemaMin : Number.MIN_SAFE_INTEGER;
     let max = !_.isNil(schemaMax) ? schemaMax : Number.MAX_SAFE_INTEGER;
     if (schema.multipleOf) {
