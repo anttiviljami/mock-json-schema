@@ -77,4 +77,101 @@ describe('local references', () => {
     expect(mock({ $ref: 'https://example.com/schema' })).toStrictEqual({});
     expect(mock({ $ref: '#/definitions/missing' })).toStrictEqual({});
   });
+
+  for (const keyword of ['anyOf', 'oneOf'] as const) {
+    test('visits repeated ' + keyword + ' targets a bounded number of times', () => {
+      let visits = 0;
+      const definitions: Record<string, SchemaLike> = {
+        leaf: {
+          get type(): 'string' {
+            visits++;
+            return 'string';
+          },
+        },
+      };
+      let link = { $ref: '#/definitions/leaf' };
+      for (let i = 0; i < 6; i++) {
+        definitions[i] = { [keyword]: [link, link] };
+        link = { $ref: '#/definitions/' + i };
+      }
+
+      expect(mock({ ...link, definitions })).toBe('string');
+      expect(visits).toBeLessThanOrEqual(6);
+
+      // Repeated failing branches must also stay bounded before a fallback.
+      visits = 0;
+      definitions.leaf = {
+        get type(): 'object' {
+          visits++;
+          return 'object';
+        },
+        properties: { self: { $ref: '#/definitions/leaf' } },
+        required: ['self'],
+      };
+      expect(mock({ oneOf: [link, { type: 'boolean' }], definitions })).toBe(true);
+      expect(visits).toBeLessThanOrEqual(6);
+    });
+  }
+
+  test('keeps each item anyOf option even when a normal choice uses the same reference', () => {
+    const choice = { $ref: '#/definitions/choice' };
+    expect(
+      mock({
+        type: 'object',
+        properties: { first: choice, list: { type: 'array', items: choice } },
+        definitions: { choice: { anyOf: [{ type: 'boolean' }, { type: 'string' }] } },
+      }),
+    ).toStrictEqual({ first: true, list: [true, 'string'] });
+  });
+
+  test('decodes the entire local pointer and leaves invalid fragments unresolved', () => {
+    const definitions = { value: { type: 'boolean' as const } };
+    expect(mock({ $ref: '#%2Fdefinitions%2Fvalue', definitions })).toBe(true);
+    expect(mock({ $ref: '#definitions/value', definitions })).toStrictEqual({});
+    expect(mock({ $ref: '#/definitions/%ZZ', definitions })).toStrictEqual({});
+  });
+
+  test('ignores object cycles on strings', () => {
+    expect(mock({ type: 'string', properties: { self: { $ref: '#' } }, required: ['self'] })).toBe('string');
+  });
+
+  test('ignores irrelevant cycles when a conjunct supplies the scalar type', () => {
+    const schema = {
+      properties: { self: { $ref: '#' } },
+      required: ['self'],
+      items: { $ref: '#' },
+      minItems: 1,
+      allOf: [{ $ref: '#/definitions/text' }],
+      definitions: { text: { type: 'string' as const } },
+    };
+    expect(mock(schema)).toBe('string');
+  });
+
+  test('honors required from allOf before omitting a cyclic property', () => {
+    expect(() =>
+      mock({ type: 'object', properties: { self: { $ref: '#' } }, allOf: [{ required: ['self'] }] }),
+    ).toThrow(TypeError);
+  });
+
+  test('honors minItems from allOf before terminating a cyclic array', () => {
+    expect(() => mock({ type: 'array', items: { $ref: '#' }, allOf: [{ minItems: 1 }] })).toThrow(TypeError);
+  });
+
+  test('combines required across nested and referenced conjuncts', () => {
+    expect(() =>
+      mock({
+        allOf: [{ $ref: '#/definitions/node' }, { allOf: [{ required: ['self'] }] }, { required: ['other'] }],
+        definitions: { node: { type: 'object', properties: { self: { $ref: '#' } } } },
+      }),
+    ).toThrow(TypeError);
+  });
+
+  test('combines minItems across nested and referenced conjuncts', () => {
+    expect(() =>
+      mock({
+        allOf: [{ type: 'array', items: { $ref: '#' } }, { $ref: '#/definitions/limit' }, { minItems: 0 }],
+        definitions: { limit: { allOf: [{ minItems: 1 }] } },
+      }),
+    ).toThrow(TypeError);
+  });
 });
