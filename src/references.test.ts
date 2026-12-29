@@ -174,4 +174,61 @@ describe('local references', () => {
       }),
     ).toThrow(TypeError);
   });
+
+  test('omits an optional recursive child from every conjunct at the leaf', () => {
+    expect(
+      mock({
+        type: 'object',
+        required: ['value'],
+        properties: { value: { type: 'string' }, next: { $ref: '#' } },
+        allOf: [{ properties: { next: { type: 'object', properties: { label: { type: 'string' } } } } }],
+      }),
+    ).toStrictEqual({ value: 'string', next: { value: 'string', label: 'string' } });
+  });
+
+  test('uses child types from other conjuncts when resolving properties and items', () => {
+    const value = { $ref: '#/definitions/value' };
+    expect(
+      mock({
+        type: 'object',
+        definitions: { value: { type: 'string' } },
+        allOf: [
+          { properties: { child: { type: 'object' }, list: { items: value } as SchemaLike } },
+          { properties: { child: { properties: { value } }, list: { type: 'array' } as SchemaLike } },
+        ],
+      }),
+    ).toStrictEqual({ child: { value: 'string' }, list: ['string'] });
+  });
+
+  test('honors item requirements from another conjunct before terminating a cycle', () => {
+    expect(() =>
+      mock({
+        type: 'array',
+        minItems: 1,
+        items: { type: 'object', properties: { self: { $ref: '#' } } },
+        allOf: [{ items: { required: ['self'] } } as SchemaLike],
+      }),
+    ).toThrow(/required reference cycle/);
+  });
+
+  test('resolves array item alternatives even if the item declares a literal', () => {
+    const text = { $ref: '#/definitions/text' };
+    const definitions = { text: { type: 'string' as const } };
+    expect(mock({ type: 'array', items: { example: 'string', anyOf: [text] }, definitions })).toEqual(['string']);
+    expect(mock({ type: 'array', items: { default: 'string', oneOf: [text] }, definitions })).toEqual(['string']);
+  });
+
+  test('uses literals from allOf before expanding required cycles, preferring examples', () => {
+    const loop = { type: 'array' as const, minItems: 1, items: { $ref: '#' } };
+    expect(mock({ ...loop, allOf: [{ default: false }] })).toBe(false);
+    expect(mock({ ...loop, allOf: [{ example: 'done' }, { default: false }] })).toBe('done');
+    expect(
+      mock({
+        ...loop,
+        default: false,
+        allOf: [{ $ref: '#/definitions/text' }],
+        definitions: { text: { example: 'done' } },
+      }),
+    ).toBe('done');
+  });
 });
