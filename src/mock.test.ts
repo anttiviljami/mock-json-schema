@@ -1,6 +1,12 @@
 import { mock, SchemaLike } from './index';
 
 describe('mock', () => {
+  test('uses the first type in a JSON Schema type array', () => {
+    // OpenAPI 3.0 only types the single-value form.
+    const schema = { type: ['string', 'null'] } as unknown as SchemaLike;
+    expect(mock(schema)).toStrictEqual('string');
+  });
+
   describe('null', () => {
     test('null primitive', () => {
       const schema = {
@@ -62,6 +68,12 @@ describe('mock', () => {
   });
 
   describe('integer', () => {
+    test('respects exclusive bounds at zero', () => {
+      expect(mock({ type: 'integer', minimum: 0, exclusiveMinimum: true })).toStrictEqual(1);
+      expect(mock({ type: 'integer', maximum: 0, exclusiveMaximum: true })).toStrictEqual(-1);
+      expect(mock({ type: 'integer', minimum: 0, exclusiveMinimum: false })).toStrictEqual(0);
+    });
+
     test('integer primitive', () => {
       const schema: SchemaLike = {
         type: 'integer',
@@ -224,6 +236,15 @@ describe('mock', () => {
   });
 
   describe('array', () => {
+    test('keeps sibling constraints for oneOf and every anyOf item', () => {
+      const options = [{ format: 'email' }, { format: 'uri' }];
+      expect(mock({ type: 'array', items: { type: 'string', oneOf: options } })).toStrictEqual(['user@example.com']);
+      expect(mock({ type: 'array', items: { type: 'string', anyOf: options } })).toStrictEqual([
+        'user@example.com',
+        'https://example.com/path',
+      ]);
+    });
+
     test('array with items', () => {
       const schema: SchemaLike = {
         type: 'array',
@@ -349,7 +370,87 @@ describe('mock', () => {
     });
   });
 
+  for (const keyword of ['oneOf', 'anyOf'] as const) {
+    describe(keyword + ' with overlapping constraints', () => {
+      test('keeps the stricter bound and its exclusivity', () => {
+        expect(mock({ type: 'integer', minimum: 5, [keyword]: [{ minimum: 1 }] })).toBe(5);
+        expect(mock({ type: 'integer', maximum: -5, [keyword]: [{ maximum: -1 }] })).toBe(-5);
+        expect(mock({ type: 'integer', minimum: 1, exclusiveMinimum: true, [keyword]: [{ minimum: 5 }] })).toBe(5);
+        expect(mock({ type: 'integer', maximum: 0, [keyword]: [{ maximum: 0, exclusiveMaximum: true }] })).toBe(-1);
+      });
+
+      test('resolves allOf on both sides before comparing bounds', () => {
+        const schema: SchemaLike = {
+          type: 'integer',
+          minimum: 5,
+          [keyword]: [{ allOf: [{ minimum: 1 }] }],
+        };
+        expect(mock(schema)).toBe(5);
+        expect(mock({ type: 'integer', allOf: [{ maximum: -5 }], [keyword]: [{ maximum: -1 }] })).toBe(-5);
+      });
+
+      test('satisfies both multipleOf constraints', () => {
+        expect(mock({ type: 'integer', minimum: 1, multipleOf: 2, [keyword]: [{ multipleOf: 3 }] })).toBe(6);
+        expect(mock({ type: 'number', maximum: -0.1, multipleOf: 0.4, [keyword]: [{ multipleOf: 0.6 }] })).toBe(-1.2);
+      });
+
+      test('keeps both groups inside properties and array items', () => {
+        const tight = { type: 'string' as const, [keyword]: [{ maxLength: 3 }] };
+        const loose = { [keyword]: [{ maxLength: 10 }] };
+        const schema: SchemaLike = {
+          type: 'object',
+          properties: { name: tight, tags: { type: 'array', items: tight } },
+          [keyword]: [{ properties: { name: loose, tags: { items: loose } } }],
+        };
+        const before = JSON.stringify(schema);
+        expect(mock(schema)).toStrictEqual({ name: 'str', tags: ['str'] });
+        expect(JSON.stringify(schema)).toBe(before);
+      });
+
+      test('intersects whole enum values without merging their fields', () => {
+        const values = [{ id: 2, extra: true }, { id: 1 }];
+        const schema = { enum: values, [keyword]: [{ enum: [{ id: 1 }] }] };
+        expect(mock(schema)).toStrictEqual({ id: 1 });
+        expect(mock({ ...schema, type: 'object' })).toStrictEqual({ id: 1 });
+        expect(values).toStrictEqual([{ id: 2, extra: true }, { id: 1 }]);
+      });
+
+      test('preserves constraints inside properties and array items', () => {
+        const schema: SchemaLike = {
+          type: 'object',
+          properties: {
+            size: { type: 'integer', minimum: 5 },
+            tags: { type: 'array', items: { enum: ['red', 'blue'] } },
+          },
+          [keyword]: [
+            { properties: { size: { minimum: 1 }, tags: { items: { enum: ['green', 'blue'] } } } },
+          ],
+        };
+        expect(mock(schema)).toStrictEqual({ size: 5, tags: ['blue'] });
+      });
+    });
+  }
+
+  test('keeps the sibling anyOf when a oneOf option also contains anyOf', () => {
+    expect(mock({ type: 'string', anyOf: [{ maxLength: 3 }], oneOf: [{ anyOf: [{ maxLength: 10 }] }] })).toBe('str');
+  });
+
   describe('anyOf', () => {
+    test('uses the sibling type with the first format', () => {
+      const schema: SchemaLike = { type: 'string', anyOf: [{ format: 'email' }, { format: 'uri' }] };
+      expect(mock(schema)).toStrictEqual('user@example.com');
+    });
+
+    test('merges object properties without changing the input schema', () => {
+      const schema: SchemaLike = {
+        type: 'object',
+        properties: { id: { type: 'integer' } },
+        anyOf: [{ properties: { name: { type: 'string' } } }],
+      };
+      expect(mock(schema)).toStrictEqual({ id: 0, name: 'string' });
+      expect(schema.properties).toStrictEqual({ id: { type: 'integer' } });
+    });
+
     test('anyOf with options', () => {
       const schema: SchemaLike = {
         type: 'object',
@@ -379,6 +480,16 @@ describe('mock', () => {
   });
 
   describe('oneOf', () => {
+    test('uses the sibling type with the first format', () => {
+      const schema: SchemaLike = { type: 'string', oneOf: [{ format: 'email' }, { format: 'uri' }] };
+      expect(mock(schema)).toStrictEqual('user@example.com');
+    });
+
+    test('resolves a oneOf inherited from allOf only once', () => {
+      const schema: SchemaLike = { type: 'string', allOf: [{ oneOf: [{ maxLength: 3 }] }] };
+      expect(mock(schema)).toStrictEqual('str');
+    });
+
     test('oneOf with options', () => {
       const schema: SchemaLike = {
         type: 'object',
