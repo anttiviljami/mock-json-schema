@@ -4,19 +4,38 @@ import { OpenAPIV3 } from 'openapi-types';
 export type SchemaLike = OpenAPIV3.SchemaObject;
 
 function resolveAllOf(schema: SchemaLike): SchemaLike {
-  if (schema.allOf && schema.allOf[0]) {
-    schema = _.reduce(
-      schema.allOf,
-      (combined, subschema: SchemaLike) => _.merge({}, combined, resolveAllOf(subschema)),
-      schema,
-    );
+  const { allOf, ...siblings } = schema;
+  if (!allOf || !allOf.length) {
+    return schema;
   }
-  return schema;
+  return allOf.reduce<SchemaLike>(
+    (combined, branch) => combineAlternative(combined, branch as SchemaLike),
+    siblings as SchemaLike,
+  );
+}
+
+// Express both decimal steps in the same units before taking their least common multiple.
+function commonMultiple(a: number, b: number): number {
+  const steps = [a, b].map((step) => {
+    const [mantissa, power] = step.toExponential().split('e');
+    const digits = mantissa.replace('.', '');
+    return { digits, exponent: Number(power) + 1 - digits.length };
+  });
+  const scale = Math.min(steps[0].exponent, steps[1].exponent);
+  const [left, right] = steps.map(({ digits, exponent }) => BigInt(digits + '0'.repeat(exponent - scale)));
+  let x = left;
+  let y = right;
+  while (y) {
+    [x, y] = [y, x % y];
+  }
+  return Number(String((left / x) * right) + 'e' + scale);
 }
 
 // A selected alternative must also satisfy constraints next to oneOf/anyOf.
 // Merge only schema positions recursively. In particular, enum members are data.
 function combineAlternative(base: SchemaLike, option: SchemaLike): SchemaLike {
+  base = resolveAllOf(base);
+  option = resolveAllOf(option);
   const result = { ...base, ...option };
   for (const key of ['minimum', 'minLength', 'minItems'] as const) {
     if (base[key] !== undefined && option[key] !== undefined) {
@@ -37,6 +56,16 @@ function combineAlternative(base: SchemaLike, option: SchemaLike): SchemaLike {
     (result.maximum === base.maximum && base.exclusiveMaximum) ||
     (result.maximum === option.maximum && option.exclusiveMaximum);
 
+  if (base.multipleOf && option.multipleOf) {
+    result.multipleOf = commonMultiple(base.multipleOf, option.multipleOf);
+  }
+  // Nest the other group inside each option. This keeps both groups in force
+  // without building a Cartesian product of alternatives.
+  for (const key of ['oneOf', 'anyOf'] as const) {
+    if (base[key] && option[key]) {
+      result[key] = base[key].map((branch) => combineAlternative(branch as SchemaLike, { [key]: option[key] }));
+    }
+  }
   if (base.enum && option.enum) {
     result.enum = _.intersectionWith(base.enum, option.enum, _.isEqual);
   }
@@ -68,11 +97,11 @@ export function mock(schema: SchemaLike): any {
     return schema.default;
   }
 
-  // Keep sibling constraints without reapplying the selected branch or the resolved allOf.
+  // Keep sibling constraints without reapplying the selected branch.
   for (const keyword of ['oneOf', 'anyOf'] as const) {
     const options = schema[keyword];
     if (options && options[0]) {
-      const siblings = _.omit(schema, keyword, 'allOf');
+      const siblings = _.omit(schema, keyword);
       return mock(combineAlternative(siblings as SchemaLike, options[0] as SchemaLike));
     }
   }
@@ -160,8 +189,9 @@ export function mock(schema: SchemaLike): any {
     let min = !_.isNil(schemaMin) ? schemaMin : Number.MIN_SAFE_INTEGER;
     let max = !_.isNil(schemaMax) ? schemaMax : Number.MAX_SAFE_INTEGER;
     if (schema.multipleOf) {
-      min = Math.ceil(min / schema.multipleOf) * schema.multipleOf;
-      max = Math.floor(max / schema.multipleOf) * schema.multipleOf;
+      const step = Number.isInteger(schema.multipleOf) ? schema.multipleOf : commonMultiple(1, schema.multipleOf);
+      min = Math.ceil(min / step) * step;
+      max = Math.floor(max / step) * step;
     }
     return _.clamp(0, min, max);
   }

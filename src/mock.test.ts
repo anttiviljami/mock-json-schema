@@ -379,6 +379,34 @@ describe('mock', () => {
         expect(mock({ type: 'integer', maximum: 0, [keyword]: [{ maximum: 0, exclusiveMaximum: true }] })).toBe(-1);
       });
 
+      test('resolves allOf on both sides before comparing bounds', () => {
+        const schema: SchemaLike = {
+          type: 'integer',
+          minimum: 5,
+          [keyword]: [{ allOf: [{ minimum: 1 }] }],
+        };
+        expect(mock(schema)).toBe(5);
+        expect(mock({ type: 'integer', allOf: [{ maximum: -5 }], [keyword]: [{ maximum: -1 }] })).toBe(-5);
+      });
+
+      test('satisfies both multipleOf constraints', () => {
+        expect(mock({ type: 'integer', minimum: 1, multipleOf: 2, [keyword]: [{ multipleOf: 3 }] })).toBe(6);
+        expect(mock({ type: 'number', maximum: -0.1, multipleOf: 0.4, [keyword]: [{ multipleOf: 0.6 }] })).toBe(-1.2);
+      });
+
+      test('keeps both groups inside properties and array items', () => {
+        const tight = { type: 'string' as const, [keyword]: [{ maxLength: 3 }] };
+        const loose = { [keyword]: [{ maxLength: 10 }] };
+        const schema: SchemaLike = {
+          type: 'object',
+          properties: { name: tight, tags: { type: 'array', items: tight } },
+          [keyword]: [{ properties: { name: loose, tags: { items: loose } } }],
+        };
+        const before = JSON.stringify(schema);
+        expect(mock(schema)).toStrictEqual({ name: 'str', tags: ['str'] });
+        expect(JSON.stringify(schema)).toBe(before);
+      });
+
       test('intersects whole enum values without merging their fields', () => {
         const values = [{ id: 2, extra: true }, { id: 1 }];
         const schema = { enum: values, [keyword]: [{ enum: [{ id: 1 }] }] };
@@ -402,6 +430,10 @@ describe('mock', () => {
       });
     });
   }
+
+  test('keeps the sibling anyOf when a oneOf option also contains anyOf', () => {
+    expect(mock({ type: 'string', anyOf: [{ maxLength: 3 }], oneOf: [{ anyOf: [{ maxLength: 10 }] }] })).toBe('str');
+  });
 
   describe('anyOf', () => {
     test('uses the sibling type with the first format', () => {
