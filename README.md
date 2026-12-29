@@ -25,7 +25,7 @@ Simple utility to mock example objects based on JSON schema definitions
 	- `date-time`
 	- `uuid`
 - [x] TypeScript types included
-- [ ] Supports $ref pointers
+- [x] Local JSON Pointer references such as `#` and `#/definitions/tree`
 
 ## Usage
 
@@ -58,6 +58,24 @@ assert.deepEqual(mock(schema), [{ id: 1, name: 'John Doe', email: 'user@example.
 ```
 
 View more [examples](https://github.com/anttiviljami/mock-json-schema/blob/master/src/mock.test.ts)
+
+### Recursive schemas
+
+`mock` follows local `$ref` pointers from the root schema. It expands a recursive
+child once and ends the branch by omitting an optional property, using an empty
+array when allowed, or selecting a terminating alternative. For example:
+
+```javascript
+const node = {
+  type: 'object',
+  properties: { value: { type: 'string' }, next: { $ref: '#' } },
+  required: ['value'],
+};
+assert.deepEqual(mock(node), { value: 'string', next: { value: 'string' } });
+```
+
+A required cycle with no terminating value throws a `TypeError`. External
+references and missing pointers remain unresolved. No files or URLs are loaded.
 
 ## Contributing
 
